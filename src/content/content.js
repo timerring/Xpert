@@ -210,12 +210,70 @@
       }
       throw new Error(detail || `X rejected the ${action} request (${response.status})`);
     }
-    const payload = await response.json();
-    if (payload?.errors?.length || payload?.error || typeof payload?.muting === "boolean" && payload.muting !== (action === "mute")) {
-      throw new Error(payload?.errors?.[0]?.message || payload?.error || `X did not confirm the ${action}`);
+    // The mutation response is a user snapshot. Confirm ambiguous snapshots
+    // against the signed-in account's relationship before changing local state.
+    const payload = await response.json().catch(() => null);
+    if (payload?.errors?.length || payload?.error) {
+      throw new Error(payload?.errors?.[0]?.message || payload?.error);
     }
-    const targetId = /^\d+$/.test(String(payload?.id_str || "")) ? payload.id_str : userId;
-    return { alreadyDone: false, userId: targetId || "" };
+    const requestedId = /^\d+$/.test(String(userId || "")) ? String(userId) : "";
+    const responseId = /^\d+$/.test(String(payload?.id_str || "")) ? payload.id_str : "";
+    const matchesTarget = requestedId ? responseId === requestedId
+      : Core.normalizeHandle(payload?.screen_name) === Core.normalizeHandle(handle);
+    if (detectViewer() !== expectedViewer) {
+      throw new Error(`Sign in to X as @${expectedViewer}, then try again`);
+    }
+    if (matchesTarget && payload?.muting === (action === "mute")) {
+      return { alreadyDone: false, userId: responseId || requestedId };
+    }
+    return verifyMuteRelationship(handle, requestedId, action, expectedViewer, csrfToken);
+  }
+
+  async function verifyMuteRelationship(handle, userId, action, viewer, csrfToken) {
+    const params = new URLSearchParams({ source_screen_name: viewer });
+    params.set(userId ? "target_id" : "target_screen_name", userId || handle);
+    let observedState = null;
+    for (const delay of [0, 250, 750]) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (detectViewer() !== viewer) throw new Error(`Sign in to X as @${viewer}, then try again`);
+      let response;
+      let payload;
+      try {
+        response = await fetch(`https://x.com/i/api/1.1/friendships/show.json?${params}`, {
+          credentials: "include",
+          cache: "no-store",
+          signal: AbortSignal.timeout(5000),
+          headers: {
+            authorization: `Bearer ${Core.X_WEB_BEARER_TOKEN}`,
+            "x-csrf-token": csrfToken,
+            "x-twitter-active-user": "yes",
+            "x-twitter-auth-type": "OAuth2Session",
+            "x-twitter-client-language": document.documentElement.lang || "en"
+          }
+        });
+        payload = await response.json();
+      } catch {
+        throw new Error(`X may have applied the ${action}. Status verification is unavailable; check @${handle} in X's native menu`);
+      }
+      if (detectViewer() !== viewer) throw new Error(`Sign in to X as @${viewer}, then try again`);
+      if (!response.ok || payload?.errors?.length || payload?.error) {
+        const detail = payload?.errors?.[0]?.message || payload?.error || `HTTP ${response.status}`;
+        throw new Error(`X may have applied the ${action}. Status verification failed: ${detail}`);
+      }
+      const source = payload?.relationship?.source;
+      const target = payload?.relationship?.target;
+      const matchesViewer = Core.normalizeHandle(source?.screen_name) === viewer;
+      const matchesTarget = userId ? target?.id_str === userId
+        : Core.normalizeHandle(target?.screen_name) === Core.normalizeHandle(handle);
+      observedState = matchesViewer && matchesTarget && typeof source?.muting === "boolean" ? source.muting : null;
+      if (observedState === (action === "mute")) {
+        return { alreadyDone: false, userId: /^\d+$/.test(String(target?.id_str || "")) ? target.id_str : userId };
+      }
+    }
+    if (observedState === null) {
+      throw new Error(`X may have applied the ${action}. Status verification returned incomplete data; check @${handle} in X's native menu`);
+    }
+    throw new Error(`X still reports @${handle} as ${observedState ? "muted" : "unmuted"} after the ${action}; try X's native menu`);
   }
 
   function injectTweetButtons() {
