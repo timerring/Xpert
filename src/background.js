@@ -35,6 +35,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       state.settings = Core.mergeSettings({ ...state.settings, ...message.settings });
     }),
     ADD_QUEUE: () => Store.addQueue(message.handles),
+    BIND_QUEUE_VIEWER: () => bindQueueViewer(message),
     CLEAR_QUEUE: () => Store.clearQueue(message.status),
     START_QUEUE: startQueue,
     STOP_QUEUE: stopQueue,
@@ -119,7 +120,9 @@ async function processNextQueueItem() {
       draft.queue.activeItemId = target.id;
     });
 
-    const response = await muteAccountViaProfile(item.handle, "queue");
+    const response = await processAccountViaProfile(item.handle, {
+      type: "PROCESS_PROFILE_MUTE", source: "queue", queueItemId: item.id, viewer: item.viewer
+    });
 
     await Store.update((draft) => {
       const target = draft.queue.items.find((entry) => entry.id === item.id);
@@ -160,8 +163,18 @@ async function processNextQueueItem() {
   }
 }
 
-function muteAccountViaProfile(handle, source) {
-  return processAccountViaProfile(handle, { type: "PROCESS_PROFILE_MUTE", source });
+async function bindQueueViewer({ queueItemId, handle, viewer }) {
+  const account = Core.normalizeHandle(viewer);
+  if (!account) throw new Error("Wait for your signed-in X profile to load, then try again");
+  // Persist the signed-in account before the first write, including when the tab closes mid-request.
+  await Store.update(({ queue }) => {
+    const item = queue.items.find((entry) => entry.id === queueItemId);
+    if (queue.activeItemId !== queueItemId || item?.status !== "active" || item.handle !== handle) {
+      throw new Error("The queue item is no longer active");
+    }
+    if (item.viewer && item.viewer !== account) throw new Error(`Sign in to X as @${item.viewer}, then try again`);
+    item.viewer = account;
+  });
 }
 
 async function unmuteAccount(handle, viewer) {
@@ -260,16 +273,18 @@ function waitForTabComplete(tabId, timeout) {
 }
 
 async function sendMessageWithRetry(tabId, message) {
-  let lastError;
-  for (let attempt = 0; attempt < 8; attempt += 1) {
+  for (let attempt = 1; ; attempt += 1) {
     try {
       return await chrome.tabs.sendMessage(tabId, message);
     } catch (error) {
-      lastError = error;
+      // Only a missing listener guarantees that the previous send never reached X.
+      if (!/Receiving end does not exist/i.test(error.message)) {
+        throw new Error(`X may have applied the change. Check @${message.handle} in X's native menu`);
+      }
+      if (attempt === 8) throw error;
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
-  throw new Error(lastError?.message || "Could not connect to the X page");
 }
 
 importScripts("shared/keywords.js", "keywords-background.js");

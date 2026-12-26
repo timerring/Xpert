@@ -223,10 +223,11 @@
     if (detectViewer() !== expectedViewer) {
       throw new Error(`Sign in to X as @${expectedViewer}, then try again`);
     }
+    const targetId = requestedId || (matchesTarget ? responseId : "");
     if (matchesTarget && payload?.muting === (action === "mute")) {
-      return { alreadyDone: false, userId: responseId || requestedId };
+      return { alreadyDone: false, userId: targetId };
     }
-    return verifyMuteRelationship(handle, requestedId, action, expectedViewer, csrfToken);
+    return verifyMuteRelationship(handle, targetId, action, expectedViewer, csrfToken);
   }
 
   async function verifyMuteRelationship(handle, userId, action, viewer, csrfToken) {
@@ -253,12 +254,12 @@
         });
         payload = await response.json();
       } catch {
-        throw new Error(`X may have applied the ${action}. Status verification is unavailable; check @${handle} in X's native menu`);
+        throw new Error(`X may have applied the ${action}. Check @${handle} in X's native menu because status verification is unavailable`);
       }
       if (detectViewer() !== viewer) throw new Error(`Sign in to X as @${viewer}, then try again`);
       if (!response.ok || payload?.errors?.length || payload?.error) {
         const detail = payload?.errors?.[0]?.message || payload?.error || `HTTP ${response.status}`;
-        throw new Error(`X may have applied the ${action}. Status verification failed: ${detail}`);
+        throw new Error(`X may have applied the ${action}. Status verification failed (${detail})`);
       }
       const source = payload?.relationship?.source;
       const target = payload?.relationship?.target;
@@ -271,9 +272,9 @@
       }
     }
     if (observedState === null) {
-      throw new Error(`X may have applied the ${action}. Status verification returned incomplete data; check @${handle} in X's native menu`);
+      throw new Error(`X may have applied the ${action}. Status verification returned incomplete data. Check @${handle} in X's native menu`);
     }
-    throw new Error(`X still reports @${handle} as ${observedState ? "muted" : "unmuted"} after the ${action}; try X's native menu`);
+    throw new Error(`X still reports @${handle} as ${observedState ? "muted" : "unmuted"} after the ${action}. Try X's native menu`);
   }
 
   function injectTweetButtons() {
@@ -514,21 +515,27 @@
     startTimer();
   }
 
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!["PROCESS_PROFILE_MUTE", "PROCESS_PROFILE_UNMUTE"].includes(message?.type)) return undefined;
+  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (!["PROCESS_PROFILE_MUTE", "PROCESS_PROFILE_UNMUTE"].includes(request?.type)) return undefined;
     (async () => {
-      const handle = Core.normalizeHandle(message.handle);
-      const action = message.type === "PROCESS_PROFILE_UNMUTE" ? "unmute" : "mute";
+      const handle = Core.normalizeHandle(request.handle);
+      const action = request.type === "PROCESS_PROFILE_UNMUTE" ? "unmute" : "mute";
       if (!handle) throw new Error("Invalid X handle");
       // X may hydrate the navigation after the tab's load event.
       for (let attempt = 0; attempt < 20 && !detectViewer(); attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
-      if (!/^\d+$/.test(String(message.userId || "")) && profileHandle() !== handle) {
+      if (!/^\d+$/.test(String(request.userId || "")) && profileHandle() !== handle) {
         throw new Error("The opened profile does not match the requested account");
       }
-      const viewer = action === "unmute" ? message.viewer : detectViewer();
-      const result = await changeMute(handle, message.userId, action, viewer, message.source || "queue");
+      let viewer = request.viewer;
+      if (action === "mute" && !viewer) {
+        viewer = detectViewer();
+        if (request.queueItemId) {
+          await message("BIND_QUEUE_VIEWER", { queueItemId: request.queueItemId, handle, viewer });
+        }
+      }
+      const result = await changeMute(handle, request.userId, action, viewer, request.source || "queue");
       if (result.syncError) throw new Error(`${action === "mute" ? "Muted" : "Unmuted"} @${handle} on X. ${result.syncError}`);
       return result;
     })().then((result) => sendResponse({ ok: true, ...result }))

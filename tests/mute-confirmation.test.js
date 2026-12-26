@@ -10,7 +10,7 @@ const relationship = (muting, source = "viewer", target = "alpha") => ({
   relationship: { source: { screen_name: source, muting }, target: { id_str: "123", screen_name: target } }
 });
 
-async function run(plans, { action = "mute", userId = "", changeViewerAt = 0 } = {}) {
+async function run(plans, { action = "mute", userId = "", changeViewerAt = 0, expectedViewer = "viewer", queueItemId, bindError } = {}) {
   let listener;
   let viewer = "viewer";
   const requests = [];
@@ -25,7 +25,11 @@ async function run(plans, { action = "mute", userId = "", changeViewerAt = 0 } =
     chrome: {
       storage: { onChanged: { addListener() {} } },
       runtime: { onMessage: { addListener(fn) { listener = fn; } },
-        sendMessage: async (message) => { messages.push(message); return { ok: true }; } }
+        sendMessage: async (message) => {
+          messages.push(message);
+          if (message.type === "BIND_QUEUE_VIEWER" && bindError) return { ok: false, error: bindError };
+          return { ok: true };
+        } }
     },
     URLSearchParams, AbortSignal,
     setTimeout: (fn) => { fn(); },
@@ -42,7 +46,7 @@ async function run(plans, { action = "mute", userId = "", changeViewerAt = 0 } =
   vm.runInNewContext(content, context);
   const result = await new Promise((resolve) => listener({
     type: action === "mute" ? "PROCESS_PROFILE_MUTE" : "PROCESS_PROFILE_UNMUTE",
-    handle: "alpha", userId, viewer: "viewer"
+    handle: "alpha", userId, viewer: expectedViewer, queueItemId
   }, {}, resolve));
   return { result, requests, messages };
 }
@@ -55,7 +59,7 @@ test("stale mutation snapshot is confirmed by the relationship before recording 
   const url = new URL(requests[1].url);
   assert.equal(url.pathname, "/i/api/1.1/friendships/show.json");
   assert.equal(url.searchParams.get("source_screen_name"), "viewer");
-  assert.equal(url.searchParams.get("target_screen_name"), "alpha");
+  assert.equal(url.searchParams.get("target_id"), "123");
   assert.equal(requests[1].cache, "no-store");
   assert.equal(requests[1].credentials, "include");
   assert.equal(requests[1].headers["x-csrf-token"], "test-csrf");
@@ -105,13 +109,48 @@ for (const state of [false, null, "true"]) {
   });
 }
 
+test("a reassigned handle cannot redirect the mute record or Undo to another ID", async () => {
+  const other = relationship(true);
+  other.relationship.target.id_str = "456";
+  const { result, requests, messages } = await run([{ payload: user(false) }, ...Array(3).fill({ payload: other })]);
+  assert.equal(result.ok, false);
+  assert.equal(messages.length, 0);
+  assert.ok(requests.slice(1).every((r) => new URL(r.url).searchParams.get("target_id") === "123"));
+});
+
+test("an unrelated mutation snapshot leaves verification scoped to the requested handle", async () => {
+  const snapshot = { id_str: "999", screen_name: "another", muting: true };
+  const { result, requests } = await run([{ payload: snapshot }, { payload: relationship(true) }]);
+  assert.equal(result.userId, "123");
+  assert.equal(new URL(requests[1].url).searchParams.get("target_screen_name"), "alpha");
+});
+
 for (const payload of [relationship(true, "someone_else"), relationship(true, "viewer", "someone_else")]) {
   test(`relationship must match both accounts: ${JSON.stringify(payload)}`, async () => {
-    const { result, messages } = await run([{ payload: user(false) }, ...Array.from({ length: 3 }, () => ({ payload }))]);
+    const { result, messages } = await run([{ payload: {} }, ...Array.from({ length: 3 }, () => ({ payload }))]);
     assert.equal(result.ok, false);
     assert.equal(messages.length, 0);
   });
 }
+
+test("a queued mute records the live viewer before the first write", async () => {
+  const options = { expectedViewer: "", queueItemId: "item-1" };
+  const { result, messages } = await run([{ payload: user(true) }], options);
+  assert.equal(result.ok, true);
+  assert.deepEqual(messages.map((entry) => entry.type), ["BIND_QUEUE_VIEWER", "RECORD_MUTE"]);
+  assert.equal(messages[0].viewer, "viewer");
+  assert.equal(messages[0].queueItemId, "item-1");
+  const blocked = await run([], { ...options, bindError: "Queue stopped" });
+  assert.equal(blocked.result.error, "Queue stopped");
+  assert.equal(blocked.requests.length, 0);
+});
+
+test("a queued retry requires the viewer who initiated the mute", async () => {
+  const { result, requests, messages } = await run([], { expectedViewer: "original", queueItemId: "item-1" });
+  assert.match(result.error, /Sign in to X as @original/);
+  assert.equal(requests.length, 0);
+  assert.equal(messages.length, 0);
+});
 
 for (const plan of [{ status: 401, payload: { errors: [{ message: "Session expired" }] } }, { status: 429, payload: { errors: [{ message: "Rate limit" }] } }, { error: "Network failed" }, { invalidJson: true }]) {
   test(`verification failure reports uncertainty and preserves records: ${JSON.stringify(plan)}`, async () => {

@@ -221,7 +221,7 @@ async function check(label, action) {
         testRequestPlans.relationship.push({ status: 429, message: "Rate limit exceeded" });
       });
       await muteButton(f.page).click();
-      await f.page.waitForFunction(() => document.querySelector(".xm-toast")?.textContent.includes("Status verification failed: Rate limit exceeded"));
+      await f.page.waitForFunction(() => document.querySelector(".xm-toast")?.textContent.includes("Status verification failed (Rate limit exceeded)"));
       assert.deepEqual(await mutedHandles(f.page), []);
       assert.equal(await undoButton(f.page).count(), 0);
       await expectRestored(f.page);
