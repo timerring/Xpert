@@ -39,7 +39,7 @@ async function fixture(browser, { options = false, state = null, handles = ["alp
     };
     window.testMessages = [];
     window.testRequests = [];
-    window.testRequestPlans = { create: [], destroy: [] };
+    window.testRequestPlans = { create: [], destroy: [], relationship: [] };
     window.testMessageFailures = {};
     window.testMessageHolds = {};
     window.testReleaseRequests = {};
@@ -86,6 +86,17 @@ async function fixture(browser, { options = false, state = null, handles = ["alp
       }
     };
     window.fetch = async (url, init = {}) => {
+      if (String(url).includes("/friendships/show.json?")) {
+        testRequests.push({ url: String(url), method: init.method || "GET", credentials: init.credentials, headers: init.headers });
+        const plan = testRequestPlans.relationship.shift();
+        if (!plan) throw new Error("Missing relationship fixture plan");
+        const params = new URL(String(url)).searchParams;
+        const handle = params.get("target_screen_name") || Object.keys(testIds).find((name) => testIds[name] === params.get("target_id"));
+        const payload = plan.status >= 400 ? { errors: [{ message: plan.message }] } : {
+          relationship: { source: { screen_name: "viewer", muting: plan.muting }, target: { id_str: testIds[handle], screen_name: handle } }
+        };
+        return new Response(JSON.stringify(payload), { status: plan.status || 200 });
+      }
       const action = String(url).includes("/destroy.json") ? "destroy" : "create";
       if (!/^https:\/\/x\.com\/i\/api\/1\.1\/mutes\/users\/(create|destroy)\.json$/.test(String(url))) {
         throw new Error(`Unexpected fixture request: ${url}`);
@@ -99,7 +110,7 @@ async function fixture(browser, { options = false, state = null, handles = ["alp
       const handle = params.get("screen_name") || Object.keys(testIds).find((name) => testIds[name] === userId) || "renamed";
       const payload = plan.status >= 400
         ? { errors: [{ message: plan.message || `Fixture ${plan.status}` }] }
-        : { id_str: userId || testIds[handle] || "10099", screen_name: handle, muting: action === "create" };
+        : { id_str: userId || testIds[handle] || "10099", screen_name: handle, muting: Object.hasOwn(plan, "muting") ? plan.muting : action === "create" };
       return new Response(JSON.stringify(payload), { status: plan.status || 200, headers: { "content-type": "application/json" } });
     };
   }, { initialState: state, handles });
@@ -149,6 +160,75 @@ async function check(label, action) {
 (async () => {
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
   try {
+    await check("stale mutation snapshots are verified before showing success and Undo", async () => {
+      const f = await fixture(browser);
+      await f.page.evaluate(() => {
+        testRequestPlans.create.push({ muting: false });
+        testRequestPlans.relationship.push({ muting: true });
+      });
+      await mute(f.page);
+      assert.deepEqual(await mutedHandles(f.page), ["alpha"]);
+      assert.equal(await f.page.evaluate(() => testRequests.length), 2);
+      await f.page.evaluate(() => {
+        testRequestPlans.destroy.push({ muting: true });
+        testRequestPlans.relationship.push({ muting: false });
+      });
+      await undoButton(f.page).click();
+      await expectRestored(f.page);
+      assert.deepEqual(await mutedHandles(f.page), []);
+      assert.equal(await f.page.evaluate(() => testRequests.length), 4);
+      await f.close();
+    });
+
+    await check("delayed relationship updates are verified with a single mutation", async () => {
+      const f = await fixture(browser);
+      await f.page.evaluate(() => {
+        testRequestPlans.create.push({ muting: false });
+        testRequestPlans.relationship.push({ muting: false }, { muting: true });
+      });
+      await muteButton(f.page).click();
+      await f.page.waitForFunction(() => testRequests.length === 2);
+      assert.deepEqual(await mutedHandles(f.page), []);
+      await f.page.clock.fastForward(300);
+      await undoButton(f.page).waitFor();
+      assert.deepEqual(await mutedHandles(f.page), ["alpha"]);
+      assert.equal(await f.page.evaluate(() => testRequests.filter((r) => r.method === "POST").length), 1);
+      await f.close();
+    });
+
+    await check("an unchanged relationship keeps the post and reports its actual state", async () => {
+      const f = await fixture(browser);
+      await f.page.evaluate(() => {
+        testRequestPlans.create.push({ muting: false });
+        testRequestPlans.relationship.push({ muting: false }, { muting: false }, { muting: false });
+      });
+      await muteButton(f.page).click();
+      await f.page.waitForFunction(() => testRequests.length === 2);
+      await f.page.clock.fastForward(300);
+      await f.page.waitForFunction(() => testRequests.length === 3);
+      await f.page.clock.fastForward(800);
+      await f.page.waitForFunction(() => document.querySelector(".xm-toast")?.textContent.includes("still reports @alpha as unmuted"));
+      assert.deepEqual(await mutedHandles(f.page), []);
+      assert.equal(await undoButton(f.page).count(), 0);
+      await expectRestored(f.page);
+      await f.close();
+    });
+
+    await check("rate-limited verification reports uncertainty and allows retry", async () => {
+      const f = await fixture(browser);
+      await f.page.evaluate(() => {
+        testRequestPlans.create.push({ muting: false });
+        testRequestPlans.relationship.push({ status: 429, message: "Rate limit exceeded" });
+      });
+      await muteButton(f.page).click();
+      await f.page.waitForFunction(() => document.querySelector(".xm-toast")?.textContent.includes("Status verification failed (Rate limit exceeded)"));
+      assert.deepEqual(await mutedHandles(f.page), []);
+      assert.equal(await undoButton(f.page).count(), 0);
+      await expectRestored(f.page);
+      await mute(f.page);
+      await f.close();
+    });
+
     await check("quick Undo cancels the dismissal and restores the original tweet", async () => {
       const f = await fixture(browser);
       await mute(f.page);

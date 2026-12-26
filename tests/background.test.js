@@ -180,3 +180,49 @@ test("bulk mute continues to record and complete queue items through the shared 
   assert.equal(state.runs[0].succeeded, 1);
   assert.equal(state.accounts.alice.muted.find((item) => item.handle === "queued").source, "queue");
 });
+
+test("a queued retry uses the original X viewer even when the ledger viewer changes", async () => {
+  const fixture = backgroundFixture({ profileMessage: async (message) => {
+    if (!message.viewer) {
+      const binding = await fixture.send({ ...message, type: "BIND_QUEUE_VIEWER", viewer: "live" });
+      assert.equal(binding.ok, true);
+      const conflict = await fixture.send({ ...message, type: "BIND_QUEUE_VIEWER", viewer: "bob" });
+      assert.equal(conflict.ok, false);
+      return { ok: false, error: "Status verification failed" };
+    }
+    return { ok: false, error: `Sign in to X as @${message.viewer}` };
+  } });
+  await fixture.send({ type: "ADD_QUEUE", handles: ["queued"] });
+  await fixture.send({ type: "START_QUEUE" });
+  await fixture.runQueue();
+  const item = fixture.state().queue.items[0];
+  assert.equal(item.error, "Status verification failed");
+  assert.equal(item.viewer, "live");
+  await fixture.send({ type: "SET_VIEWER", viewer: "bob" });
+  await fixture.send({ type: "START_QUEUE" });
+  await fixture.runQueue();
+  assert.equal(fixture.requests[1].message.viewer, "live");
+  assert.equal(fixture.state().queue.items[0].error, "Sign in to X as @live");
+  assert.deepEqual(fixture.state().accounts.bob.muted, []);
+});
+
+test("a closed message channel after delivery leaves the outcome open and sends only once", async () => {
+  const fixture = backgroundFixture({ profileMessage: async () => {
+    throw new Error("The message channel closed before a response was received");
+  } });
+  const response = await fixture.send({ type: "UNMUTE_ACCOUNT", handle: "subject", viewer: "alice" });
+  assert.match(response.error, /may have applied/);
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(fixture.state().accounts.alice.muted.length, 1);
+  assert.deepEqual(fixture.removedTabs, [1]);
+});
+
+test("a missing content listener is retried while the profile loads", async () => {
+  const fixture = backgroundFixture({ profileMessage: async () => {
+    if (fixture.requests.length === 1) throw new Error("Could not establish connection. Receiving end does not exist.");
+    return { ok: true };
+  } });
+  const response = await fixture.send({ type: "UNMUTE_ACCOUNT", handle: "subject", viewer: "alice" });
+  assert.equal(response.ok, true);
+  assert.equal(fixture.requests.length, 2);
+});
