@@ -27,6 +27,8 @@ jobs:
         with:
           node-version: 24
       - run: node --test
+      - name: Test Chrome Web Store submission offline
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
       - run: find src -name '*.js' -exec node --check {} \;
       - name: Install Chromium
         run: |

@@ -160,7 +160,9 @@ python3 scripts/package-extension.py dist
 (cd dist && shasum -a 256 -c SHA256SUMS)
 ```
 
-Use the verified GitHub Release ZIP for a separate Chrome Web Store submission. For an unpacked local update, extract that ZIP into the fixed `dist/Xpert` directory and reload Xpert in the browser.
+With store automation enabled, **Release** sends the published ZIP to the **Chrome Web Store** workflow for review. It verifies the tag, checksum, packaged files, and permission changes before submitting. Google publishes after approval. For a read-only check or manual retry, run **Chrome Web Store** from `main` with the latest release tag. See the [store setup and recovery guide](docs/chrome-web-store.md).
+
+For an unpacked local update, extract the verified GitHub Release ZIP into the fixed `dist/Xpert` directory and reload Xpert in the browser.
 
 ## Implementation Notes
 

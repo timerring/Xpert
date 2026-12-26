@@ -1,0 +1,69 @@
+name: Chrome Web Store
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      sha:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Latest stable GitHub Release tag (e.g. v0.4.1)
+        type: string
+        required: true
+      mode:
+        description: Check only or submit for review
+        type: choice
+        options: [check, submit]
+        default: check
+        required: true
+  schedule:
+    - cron: '23 */6 * * *'
+
+permissions: {}
+
+jobs:
+  store:
+    if: >-
+      github.repository == 'timerring/Xpert' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'schedule' || vars.CWS_AUTO_SUBMIT == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: xpert-cws-${{ github.event_name == 'schedule' && 'monitor' || 'release' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+      statuses: write
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'monitor' || (inputs.sha && 'submit') || inputs.mode }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authenticate to the store with a short-lived Google token
+        id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: ${{ env.MODE == 'submit' && 'https://www.googleapis.com/auth/chromewebstore' || 'https://www.googleapis.com/auth/chromewebstore.readonly' }}
+          access_token_lifetime: 600s
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Verify the release and reconcile the store status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          TAG: ${{ inputs.tag }}
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: python3 -m scripts.publish_chrome_store --mode "$MODE" --tag "$TAG" --sha "$RELEASE_SHA"
