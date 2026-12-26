@@ -89,3 +89,15 @@ jobs:
           fi
           gh release upload "$TAG" dist/*.zip dist/SHA256SUMS --clobber
           gh release edit "$TAG" --draft=false
+
+  submit-to-store:
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.tag != '' && vars.CWS_AUTO_SUBMIT == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      statuses: write
+    uses: ./.github/workflows/chrome-web-store.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      sha: ${{ needs.prepare.outputs.sha }}

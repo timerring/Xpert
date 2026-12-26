@@ -10,6 +10,8 @@ import re
 import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from store_package import package_files
+
 
 class PageResources(HTMLParser):
     def __init__(self):
@@ -33,9 +35,7 @@ def main():
     tracked = subprocess.check_output(
         ["git", "ls-files", "-z"], cwd=root
     ).decode().split("\0")
-    docs = {"manifest.json", "README.md", "LICENSE", "PRIVACY.md",
-            "docs/online-posts-investigation.md"}
-    names = sorted(p for p in tracked if p in docs or p.startswith(("src/", "assets/icons/")))
+    names = package_files(tracked)
     files = {name: (root / name).read_bytes() for name in names}
     manifest = json.loads(files["manifest.json"])
     version = manifest["version"]
