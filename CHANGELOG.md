@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/timerring/Xpert/compare/v0.4.0...v0.4.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* verify ambiguous X mute and undo responses ([#20](https://github.com/timerring/Xpert/issues/20)) ([ec9bff6](https://github.com/timerring/Xpert/commit/ec9bff67dfb3670f5c68f50975ada02bb58ca97a))
+
 ## [0.4.0](https://github.com/timerring/Xpert/compare/v0.3.0...v0.4.0) (2026-11-21)
 
 
